@@ -60,6 +60,7 @@ jobs:
           context: .
           platforms: linux/amd64
           push: false
+          tags: the-watcher:ci-smoke
           outputs: type=docker,dest=/tmp/image.tar
 
       # Hadolint + Trivy (vulnerabilities, secrets) + SBOM; fails before anything is pushed
@@ -70,6 +71,17 @@ jobs:
           dockerfile: Dockerfile
           # Report only until the known findings are fixed (tracked by the weekly security scan)
           fail: "false"
+
+      # Boot the scanned image and exercise its UI + API (tests/smoke.sh); fails before anything is pushed.
+      # Needs the runner's Docker socket (homelab-runner).
+      - name: Smoke test image
+        run: |
+          docker load -i /tmp/image.tar
+          tests/smoke.sh the-watcher:ci-smoke
+
+      - name: Remove smoke-test image
+        if: always()
+        run: docker image rm -f the-watcher:ci-smoke >/dev/null 2>&1 || true
 
       - name: Build and push
         uses: https://git.yolo.fail/actions/docker-build-push-action@v7

@@ -44,15 +44,6 @@ jobs:
           username: ${{ github.repository_owner }}
           password: ${{ secrets.REGISTRY_TOKEN }}
 
-      - name: Extract Docker metadata
-        id: meta
-        uses: https://git.yolo.fail/actions/docker-metadata-action@v6
-        with:
-          images: ${{ env.REGISTRY }}/${{ env.IMAGE_NAME }}
-          tags: |
-            type=raw,value=latest,enable={{is_default_branch}}
-            type=sha,format=short
-
       # Build once for scanning (amd64, not pushed); the build-and-push below reuses its cache
       - name: Build image for scanning
         uses: https://git.yolo.fail/actions/docker-build-push-action@v7
@@ -72,6 +63,20 @@ jobs:
           # Report only until the known findings are fixed (tracked by the weekly security scan)
           fail: "false"
 
+      # Public gate: the scan above is report-only for the lab image (known, tracked findings), but
+      # nothing goes to the public GHCR copy unless the image has no fixable HIGH/CRITICAL
+      # vulnerability and no embedded secret. A failure here only skips GHCR.
+      - name: Strict scan for the public copy
+        id: public_gate
+        if: github.event_name == 'push'
+        continue-on-error: true
+        uses: https://git.yolo.fail/invader/ci-actions/scan-image@v1.1
+        with:
+          image-tar: /tmp/image.tar
+          dockerfile: Dockerfile
+          sbom-name: sbom-public-gate
+          fail: "true"
+
       # Boot the scanned image and exercise its UI + API (tests/smoke.sh); fails before anything is pushed.
       # Needs the runner's Docker socket (homelab-runner).
       - name: Smoke test image
@@ -82,6 +87,35 @@ jobs:
       - name: Remove smoke-test image
         if: always()
         run: docker image rm -f the-watcher:ci-smoke >/dev/null 2>&1 || true
+
+      # Public copy on GHCR (the lab itself always pulls from git.yolo.fail). Needs the user-level
+      # Actions secret GHCR_TOKEN (GitHub classic token, write:packages); skipped if it isn't set.
+      - name: Log in to GHCR
+        if: github.event_name == 'push' && steps.public_gate.outcome == 'success'
+        env:
+          GHCR_TOKEN: ${{ secrets.GHCR_TOKEN }}
+        run: |
+          # (skipped entirely when the strict scan above found something)
+          if [ -z "$GHCR_TOKEN" ]; then
+            echo "GHCR_TOKEN secret not set: publishing to git.yolo.fail only"; exit 0
+          fi
+          echo "$GHCR_TOKEN" | docker login ghcr.io -u jasonkuehl --password-stdin
+          echo "GHCR_IMAGE=ghcr.io/jasonkuehl/the-watcher" >> "$GITHUB_ENV"
+
+      - name: Extract Docker metadata
+        id: meta
+        uses: https://git.yolo.fail/actions/docker-metadata-action@v6
+        with:
+          images: |
+            ${{ env.REGISTRY }}/${{ env.IMAGE_NAME }}
+            ${{ env.GHCR_IMAGE }}
+          # Point at the public repo: GHCR links the package to it, and update tools find release notes there
+          labels: |
+            org.opencontainers.image.source=https://github.com/jasonkuehl/The-Watcher
+            org.opencontainers.image.url=https://github.com/jasonkuehl/The-Watcher
+          tags: |
+            type=raw,value=latest,enable={{is_default_branch}}
+            type=sha,format=short
 
       - name: Build and push
         uses: https://git.yolo.fail/actions/docker-build-push-action@v7
@@ -110,3 +144,7 @@ jobs:
             400) echo "$name is already linked" ;;
             *)   echo "::error::Linking $name to $repo failed (HTTP $code)"; exit 1 ;;
           esac
+
+      - name: Log out of GHCR
+        if: always()
+        run: docker logout ghcr.io >/dev/null 2>&1 || true

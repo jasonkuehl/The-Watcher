@@ -3,7 +3,9 @@ FROM node:lts-alpine
 
 # Install iputils for ICMP ping support.
 # NET_RAW capability must be granted at runtime (see docker-compose.yml or run docs).
-RUN apk add --no-cache iputils
+# apk upgrade: every build (and the weekly rebuild) gets Alpine's security fixes,
+# even before the base image itself is republished.
+RUN apk upgrade --no-cache && apk add --no-cache iputils
 
 # Run as non-root user
 RUN addgroup -S watcher && adduser -S watcher -G watcher

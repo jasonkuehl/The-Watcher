@@ -4,9 +4,16 @@ on:
   push:
     branches:
       - main
+    tags:
+      - 'v*'   # from auto-tag.yml: every merged PR is a release
   pull_request:
     branches:
       - main
+  workflow_dispatch:
+  # Weekly rebuild (Mon 05:37) so :latest and the newest release pick up Alpine and
+  # Node security fixes even when nobody pushes.
+  schedule:
+    - cron: '37 5 * * 1'
 
 env:
   REGISTRY: git.yolo.fail
@@ -23,6 +30,8 @@ jobs:
     steps:
       - name: Checkout
         uses: https://git.yolo.fail/actions/checkout@v7
+        with:
+          fetch-depth: 0   # tags, for the weekly rebuild of the newest release
 
       # Registry paths must be lowercase; the repo name is not
       - name: Set image name
@@ -53,6 +62,9 @@ jobs:
           push: false
           tags: the-watcher:ci-smoke
           outputs: type=docker,dest=/tmp/image.tar
+          # Weekly/manual rebuilds start clean, so apk upgrade really runs again
+          no-cache: ${{ github.event_name == 'schedule' || github.event_name == 'workflow_dispatch' }}
+          pull: true
 
       # Hadolint + Trivy (vulnerabilities, secrets) + SBOM; fails before anything is pushed
       - name: Scan image
@@ -74,6 +86,16 @@ jobs:
         if: always()
         run: docker image rm -f the-watcher:ci-smoke >/dev/null 2>&1 || true
 
+      # Every merged PR is tagged (auto-tag.yml), so main's HEAD is usually the newest release.
+      # The weekly rebuild then republishes that release's :X.Y.Z and :X.Y too, not just :latest,
+      # so the published release picks up base-image security fixes.
+      - name: Find the release at HEAD
+        if: github.event_name == 'schedule' || github.event_name == 'workflow_dispatch'
+        run: |
+          tag=$(git tag --points-at HEAD --list 'v*' | sort -V | tail -n1)
+          echo "HEAD_TAG=$tag" >> "$GITHUB_ENV"
+          echo "Release at HEAD: ${tag:-none}"
+
       - name: Extract Docker metadata
         id: meta
         uses: https://git.yolo.fail/actions/docker-metadata-action@v6
@@ -88,6 +110,10 @@ jobs:
           tags: |
             type=raw,value=latest,enable={{is_default_branch}}
             type=sha,format=short
+            type=semver,pattern={{version}}
+            type=semver,pattern={{major}}.{{minor}}
+            type=semver,pattern={{version}},value=${{ env.HEAD_TAG }},enable=${{ env.HEAD_TAG != '' }}
+            type=semver,pattern={{major}}.{{minor}},value=${{ env.HEAD_TAG }},enable=${{ env.HEAD_TAG != '' }}
 
       - name: Build and push
         uses: https://git.yolo.fail/actions/docker-build-push-action@v7
@@ -98,6 +124,9 @@ jobs:
           tags: ${{ steps.meta.outputs.tags }}
           labels: ${{ steps.meta.outputs.labels }}
           cache-from: type=registry,ref=${{ env.IMAGE }}:buildcache
+          # Weekly/manual rebuilds start clean, so apk upgrade really runs again
+          no-cache: ${{ github.event_name == 'schedule' || github.event_name == 'workflow_dispatch' }}
+          pull: true
           cache-to: ${{ github.event_name == 'push' && format('type=registry,ref={0}:buildcache,mode=max', env.IMAGE) || '' }}
 
       # Gitea doesn't link container images to their repository by itself, so link this one and it

@@ -25,7 +25,7 @@ jobs:
       - name: Set up Python
         uses: https://git.yolo.fail/actions/setup-python@v7
         with:
-          python-version: '3.12'
+          python-version: '3.15'
 
       - name: Install Semgrep
         run: pip install semgrep
@@ -51,7 +51,7 @@ jobs:
       # which is a Gitea token here, so install the release binary directly
       - name: Install Trivy
         env:
-          TRIVY_VERSION: 0.76.1
+          TRIVY_VERSION: 0.77.0
         run: |
           base="https://github.com/aquasecurity/trivy/releases/download/v${TRIVY_VERSION}"
           file="trivy_${TRIVY_VERSION}_Linux-64bit.tar.gz"
